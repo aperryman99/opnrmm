@@ -69,7 +69,8 @@ Usage:
   opnrmm-server uninstall            stop and remove the service
   opnrmm-server start|stop|restart   control the installed service
   opnrmm-server status               show service status
-  opnrmm-server reset-password       set a new password for the admin account
+  opnrmm-server reset-password [user]  set a new random password (default user: admin)
+  opnrmm-server reset-2fa <user>     turn off two-factor for a user who lost their phone
   opnrmm-server version
 
 Flags:
@@ -151,22 +152,39 @@ func main() {
 			fatal(err)
 		}
 		fmt.Println(map[service.Status]string{service.StatusRunning: "running", service.StatusStopped: "stopped"}[st])
-	case "reset-password":
+	case "reset-password", "reset-2fa":
 		st, err := store.Open(filepath.Join(cfg.DataDir, "opnrmm.db"))
 		if err != nil {
 			fatal(err)
 		}
-		u, err := st.UserByName("admin")
+		name := "admin"
+		if rest := fs.Args(); len(rest) > 0 {
+			name = rest[0]
+		} else if cmd == "reset-2fa" {
+			fatal(fmt.Errorf("usage: opnrmm-server reset-2fa <username>"))
+		}
+		u, err := st.UserByName(name)
 		if err != nil {
-			fatal(fmt.Errorf("admin user: %w", err))
+			fatal(fmt.Errorf("user %q: %w", name, err))
+		}
+		if cmd == "reset-2fa" {
+			if err := st.DisableTOTP(u.ID); err != nil {
+				fatal(err)
+			}
+			_ = st.DeleteUserSessions(u.ID, "")
+			st.Audit("cli", "user.2fa_reset", name, "")
+			fmt.Printf("Two-factor sign-in turned off for %s. They can set it up again under Settings.\n", name)
+			break
 		}
 		pw := store.RandomToken(9)
 		h, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 		if err := st.UpdatePassword(u.ID, string(h)); err != nil {
 			fatal(err)
 		}
-		st.Audit("cli", "auth.password_reset", "admin", "")
-		fmt.Println("New admin password:", pw)
+		_ = st.SetUserDisabled(u.ID, false)
+		_ = st.DeleteUserSessions(u.ID, "")
+		st.Audit("cli", "auth.password_reset", name, "")
+		fmt.Printf("New password for %s: %s\n", name, pw)
 	case "version":
 		fmt.Println(version.Version)
 	default:

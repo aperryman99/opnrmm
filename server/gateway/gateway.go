@@ -338,5 +338,6 @@ func (h *Hub) Monitor(ctx context.Context) {
 		}
 		_ = h.st.FailStaleJobs(15 * time.Minute)
 		_ = h.st.PruneMetrics(7 * 24 * time.Hour)
+		_ = h.st.PruneSessions()
 	}
 }

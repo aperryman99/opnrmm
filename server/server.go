@@ -46,6 +46,9 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := st.LoadOrCreateKey(filepath.Join(cfg.DataDir, "secret.key")); err != nil {
+		return nil, err
+	}
 	s := &Server{cfg: cfg, st: st, hub: gateway.New(st, log), log: log}
 	if err := s.bootstrap(); err != nil {
 		return nil, err
@@ -66,7 +69,7 @@ func (s *Server) bootstrap() error {
 			pw = store.RandomToken(9)
 		}
 		h, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
-		if err := s.st.CreateUser("admin", string(h)); err != nil {
+		if _, err := s.st.CreateUser("admin", string(h), store.RoleAdmin); err != nil {
 			return err
 		}
 		if generated {

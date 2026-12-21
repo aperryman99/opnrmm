@@ -12,27 +12,28 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aperryman99/opnrmm/internal/protocol"
 	"github.com/aperryman99/opnrmm/server/gateway"
 	"github.com/aperryman99/opnrmm/server/store"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const sessionCookie = "opnrmm_session"
 
 type API struct {
-	st      *store.Store
-	hub     *gateway.Hub
-	log     *slog.Logger
-	version string
-	limiter *loginLimiter
+	st         *store.Store
+	hub        *gateway.Hub
+	log        *slog.Logger
+	version    string
+	limiter    *loginLimiter
+	challenges *challenges
 }
 
 func New(st *store.Store, hub *gateway.Hub, log *slog.Logger, version string) *API {
-	return &API{st: st, hub: hub, log: log, version: version, limiter: &loginLimiter{fails: map[string][]time.Time{}}}
+	return &API{st: st, hub: hub, log: log, version: version,
+		limiter:    &loginLimiter{fails: map[string][]time.Time{}},
+		challenges: &challenges{m: map[string]*challenge{}}}
 }
 
 type ctxKey struct{}
@@ -45,48 +46,81 @@ func userFrom(r *http.Request) *store.User {
 // Register mounts all routes on mux.
 func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/login", a.login)
+	mux.HandleFunc("POST /api/login/verify", a.loginVerify)
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "version": a.version})
 	})
 
-	auth := func(p string, h http.HandlerFunc) { mux.Handle(p, a.requireAuth(h)) }
-	auth("GET /api/me", a.me)
-	auth("POST /api/me/password", a.changePassword)
-	auth("GET /api/summary", a.summary)
-	auth("GET /api/devices", a.listDevices)
-	auth("GET /api/devices/{id}", a.getDevice)
-	auth("PATCH /api/devices/{id}", a.patchDevice)
-	auth("DELETE /api/devices/{id}", a.deleteDevice)
-	auth("GET /api/devices/{id}/metrics", a.deviceMetrics)
-	auth("GET /api/devices/{id}/jobs", a.deviceJobs)
-	auth("GET /api/devices/{id}/processes", a.deviceProcesses)
-	auth("POST /api/devices/{id}/processes/{pid}/kill", a.killProcess)
-	auth("POST /api/run", a.run)
-	auth("GET /api/jobs", a.listJobs)
-	auth("GET /api/jobs/{id}", a.getJob)
-	auth("GET /api/scripts", a.listScripts)
-	auth("POST /api/scripts", a.saveScript)
-	auth("PUT /api/scripts/{id}", a.saveScript)
-	auth("DELETE /api/scripts/{id}", a.deleteScript)
-	auth("GET /api/alerts", a.listAlerts)
-	auth("POST /api/alerts/{id}/resolve", a.resolveAlert)
-	auth("GET /api/enroll-tokens", a.listTokens)
-	auth("POST /api/enroll-tokens", a.createToken)
-	auth("DELETE /api/enroll-tokens/{token}", a.deleteToken)
-	auth("GET /api/audit", a.listAudit)
+	// Every signed-in user (including read-only viewers).
+	view := func(p string, h http.HandlerFunc) { mux.Handle(p, a.requireRole(store.RoleViewer, h)) }
+	// Technicians and admins: anything that changes devices, scripts or alerts.
+	tech := func(p string, h http.HandlerFunc) { mux.Handle(p, a.requireRole(store.RoleTechnician, h)) }
+	// Admins only: users, security policy and the audit log.
+	admin := func(p string, h http.HandlerFunc) { mux.Handle(p, a.requireRole(store.RoleAdmin, h)) }
+
+	view("GET /api/me", a.me)
+	view("POST /api/me/password", a.changePassword)
+	view("POST /api/me/2fa/setup", a.totpSetup)
+	view("POST /api/me/2fa/enable", a.totpEnable)
+	view("POST /api/me/2fa/disable", a.totpDisable)
+	view("POST /api/me/2fa/recovery-codes", a.regenRecoveryCodes)
+	view("POST /api/me/sessions/revoke", a.revokeMySessions)
+
+	view("GET /api/summary", a.summary)
+	view("GET /api/devices", a.listDevices)
+	view("GET /api/devices/{id}", a.getDevice)
+	tech("PATCH /api/devices/{id}", a.patchDevice)
+	tech("DELETE /api/devices/{id}", a.deleteDevice)
+	view("GET /api/devices/{id}/metrics", a.deviceMetrics)
+	view("GET /api/devices/{id}/jobs", a.deviceJobs)
+	tech("GET /api/devices/{id}/processes", a.deviceProcesses)
+	tech("POST /api/devices/{id}/processes/{pid}/kill", a.killProcess)
+	tech("POST /api/run", a.run)
+	view("GET /api/jobs", a.listJobs)
+	view("GET /api/jobs/{id}", a.getJob)
+	view("GET /api/scripts", a.listScripts)
+	tech("POST /api/scripts", a.saveScript)
+	tech("PUT /api/scripts/{id}", a.saveScript)
+	tech("DELETE /api/scripts/{id}", a.deleteScript)
+	view("GET /api/alerts", a.listAlerts)
+	tech("POST /api/alerts/{id}/resolve", a.resolveAlert)
+	tech("GET /api/enroll-tokens", a.listTokens)
+	tech("POST /api/enroll-tokens", a.createToken)
+	tech("DELETE /api/enroll-tokens/{token}", a.deleteToken)
+
+	admin("GET /api/audit", a.listAudit)
+	admin("GET /api/users", a.listUsers)
+	admin("POST /api/users", a.createUser)
+	admin("PATCH /api/users/{id}", a.updateUser)
+	admin("DELETE /api/users/{id}", a.deleteUser)
+	admin("POST /api/users/{id}/reset-2fa", a.resetUser2FA)
+	admin("GET /api/settings/security", a.getSecurity)
+	admin("PUT /api/settings/security", a.putSecurity)
 }
 
-func (a *API) requireAuth(next http.HandlerFunc) http.Handler {
+type sessionKey struct{}
+
+func sessionToken(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return c.Value
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	return ""
+}
+
+// requireRole admits signed-in users whose role is at least minRole.
+func (a *API) requireRole(minRole string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var tok string
-		if c, err := r.Cookie(sessionCookie); err == nil {
-			tok = c.Value
-		} else if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			tok = strings.TrimPrefix(h, "Bearer ")
+		tok := sessionToken(r)
+		if tok == "" {
+			writeErr(w, 401, "not signed in")
+			return
 		}
 		u, err := a.st.SessionUser(tok)
-		if tok == "" || err != nil {
+		if err != nil {
 			writeErr(w, 401, "not signed in")
 			return
 		}
@@ -95,7 +129,13 @@ func (a *API) requireAuth(next http.HandlerFunc) http.Handler {
 			writeErr(w, 403, "missing X-Requested-With header")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+		if store.RoleRank(u.Role) < store.RoleRank(minRole) {
+			writeErr(w, 403, "your role ("+u.Role+") does not allow this")
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKey{}, u)
+		ctx = context.WithValue(ctx, sessionKey{}, tok)
+		next(w, r.WithContext(ctx))
 	})
 }
 
@@ -132,102 +172,6 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-// ---------- auth ----------
-
-type loginLimiter struct {
-	mu    sync.Mutex
-	fails map[string][]time.Time
-}
-
-// allow permits at most 10 failed attempts per IP per 15 minutes.
-func (l *loginLimiter) allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cut := time.Now().Add(-15 * time.Minute)
-	keep := l.fails[ip][:0]
-	for _, t := range l.fails[ip] {
-		if t.After(cut) {
-			keep = append(keep, t)
-		}
-	}
-	l.fails[ip] = keep
-	return len(keep) < 10
-}
-
-func (l *loginLimiter) fail(ip string) {
-	l.mu.Lock()
-	l.fails[ip] = append(l.fails[ip], time.Now())
-	l.mu.Unlock()
-}
-
-func (a *API) login(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !a.limiter.allow(ip) {
-		writeErr(w, 429, "too many failed sign-in attempts, try again in 15 minutes")
-		return
-	}
-	var req struct{ Username, Password string }
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, 400, "invalid request")
-		return
-	}
-	u, err := a.st.UserByName(req.Username)
-	if err != nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
-		a.limiter.fail(ip)
-		a.st.Audit(req.Username, "auth.login_failed", "", ip)
-		writeErr(w, 401, "wrong username or password")
-		return
-	}
-	tok, err := a.st.CreateSession(u.ID, 12*time.Hour)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		Secure: r.TLS != nil, MaxAge: 12 * 3600})
-	a.st.Audit(u.Username, "auth.login", "", ip)
-	writeJSON(w, 200, u)
-}
-
-func (a *API) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		_ = a.st.DeleteSession(c.Value)
-	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *API) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"user": userFrom(r), "version": a.version})
-}
-
-func (a *API) changePassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Current string `json:"current"`
-		New     string `json:"new"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, 400, "invalid request")
-		return
-	}
-	u := userFrom(r)
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Current)) != nil {
-		writeErr(w, 400, "current password is wrong")
-		return
-	}
-	if len(req.New) < 10 {
-		writeErr(w, 400, "new password must be at least 10 characters")
-		return
-	}
-	h, _ := bcrypt.GenerateFromPassword([]byte(req.New), bcrypt.DefaultCost)
-	if err := a.st.UpdatePassword(u.ID, string(h)); err != nil {
-		a.fail(w, err)
-		return
-	}
-	a.st.Audit(u.Username, "auth.password_changed", "", "")
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // ---------- devices ----------
