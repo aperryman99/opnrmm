@@ -117,6 +117,9 @@ func (s *Server) Run(ctx context.Context) error {
 	return err
 }
 
+// Close releases the database. Run closes it itself on shutdown.
+func (s *Server) Close() error { return s.st.Close() }
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

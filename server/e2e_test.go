@@ -25,6 +25,7 @@ func TestAgentEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv.Handler())
+	defer srv.Close()
 	defer ts.Close()
 
 	tok, err := srv.st.CreateEnrollToken("test", "Lab", time.Hour)
@@ -34,8 +35,9 @@ func TestAgentEndToEnd(t *testing.T) {
 	cfgPath := filepath.Join(dir, "agent.json")
 	ag := &core.Agent{Cfg: &core.Config{ServerURL: ts.URL, EnrollToken: tok.Token}, ConfigPath: cfgPath, Version: "test", Log: log}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go ag.Run(ctx)
+	agentDone := make(chan struct{})
+	go func() { ag.Run(ctx); close(agentDone) }()
+	defer func() { cancel(); <-agentDone }()
 
 	var dev *store.Device
 	waitFor(t, "device enrolled and online", func() bool {
@@ -49,10 +51,11 @@ func TestAgentEndToEnd(t *testing.T) {
 	if dev.Site != "Lab" || dev.OS != runtime.GOOS {
 		t.Fatalf("unexpected device: site=%q os=%q", dev.Site, dev.OS)
 	}
-	saved, err := core.LoadConfig(cfgPath)
-	if err != nil || saved.AgentID != dev.ID || saved.EnrollToken != "" {
-		t.Fatalf("agent config not saved correctly: %+v %v", saved, err)
-	}
+	// The agent saves its credentials right after the server's welcome.
+	waitFor(t, "agent credentials saved", func() bool {
+		saved, err := core.LoadConfig(cfgPath)
+		return err == nil && saved.AgentID == dev.ID && saved.AgentSecret != "" && saved.EnrollToken == ""
+	})
 
 	shell, script := "sh", "echo opnrmm-ok"
 	if runtime.GOOS == "windows" {
