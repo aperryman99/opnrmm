@@ -61,7 +61,7 @@ Download the server archive for your platform from Releases, unpack it, and run 
 sudo ./opnrmm-server install --public-url https://rmm.example.com
 ```
 
-That installs and starts a system service (systemd, launchd or Windows Service). The first admin password is written to `initial-admin-password.txt` in the data directory (`/var/lib/opnrmm` on Linux, `/Library/Application Support/OPNRMM/server` on macOS, `%ProgramData%\OPNRMM\server` on Windows). Other commands: `uninstall`, `start`, `stop`, `restart`, `status`, `reset-password`.
+That installs and starts a system service (systemd, launchd or Windows Service). The first admin password is written to `initial-admin-password.txt` in the data directory (`/var/lib/opnrmm` on Linux, `/Library/Application Support/OPNRMM/server` on macOS, `%ProgramData%\OPNRMM\server` on Windows). Other commands: `uninstall`, `start`, `stop`, `restart`, `status`, `reset-password [user]`, `reset-2fa <user>`.
 
 Put the server behind HTTPS for anything beyond a lab: either a reverse proxy (Caddy, nginx, Traefik) or `--tls-cert` / `--tls-key`.
 
@@ -91,15 +91,19 @@ For UI work run `make dev` in one terminal and `cd web && npm run dev` in anothe
 
 * Agents only dial out; no inbound ports on endpoints.
 * Enrollment tokens expire and can be revoked; each agent gets its own random secret, stored hashed on the server and in an owner-only file on the device.
-* Admin passwords are bcrypt-hashed; sessions are HttpOnly, SameSite=Strict cookies with a CSRF header check; failed sign-ins are rate-limited.
+* Multiple user accounts with three roles: **Admin** (everything, including users and security settings), **Technician** (run scripts, manage devices, scripts and alerts) and **Viewer** (read-only). The server enforces roles on every API call, and there is always at least one active admin.
+* Two-factor sign-in with any authenticator app (TOTP, RFC 6238): set it up under Settings by scanning a QR code. You get 10 single-use recovery codes. Used codes cannot be replayed, and TOTP seeds are encrypted at rest with a key kept outside the database (`secret.key` in the data directory). Admins can require two-factor for everyone; users without it then set it up at their next sign-in.
+* Passwords are bcrypt-hashed; sessions are HttpOnly, SameSite=Strict cookies with a CSRF header check; failed passwords and codes are rate-limited per IP. Changing a password, turning on two-factor or disabling an account signs out other sessions.
+* Locked out? On the server run `opnrmm-server reset-password <user>` or `opnrmm-server reset-2fa <user>`.
 * Every administrative action is written to the audit log.
 * Strict security headers and CSP on the web UI.
 
-Planned (see the project plan): mutual TLS per agent, signed scripts verified on the endpoint, RBAC and SSO, and a hash-chained audit log. Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+Planned (see the project plan): mutual TLS per agent, signed scripts verified on the endpoint, SSO (OIDC) and passkeys, and a hash-chained audit log. Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
-- [ ] Multiple users, roles (RBAC) and OIDC SSO
+- [x] Multiple users, roles and two-factor sign-in (TOTP)
+- [ ] OIDC SSO and passkeys (WebAuthn)
 - [ ] mTLS agent identity and signed scripts
 - [ ] Patch management (Windows Update, softwareupdate, apt/dnf/zypper) with approval rings
 - [ ] Scheduled scripts and policies-as-code (YAML)

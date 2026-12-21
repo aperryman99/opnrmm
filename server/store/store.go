@@ -17,7 +17,10 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db  *sql.DB
+	key []byte // encrypts secrets at rest (TOTP seeds); see LoadOrCreateKey
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
@@ -115,6 +118,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	if err := migrate(db); err != nil {
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -133,60 +139,6 @@ func RandomToken(n int) string {
 func Hash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
-}
-
-// ---------- users & sessions ----------
-
-type User struct {
-	ID           int64  `json:"id"`
-	Username     string `json:"username"`
-	PasswordHash string `json:"-"`
-}
-
-func (s *Store) CountUsers() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
-	return n, err
-}
-
-func (s *Store) CreateUser(username, passwordHash string) error {
-	_, err := s.db.Exec(`INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)`, username, passwordHash, now())
-	return err
-}
-
-func (s *Store) UpdatePassword(userID int64, passwordHash string) error {
-	_, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE id=?`, passwordHash, userID)
-	return err
-}
-
-func (s *Store) UserByName(username string) (*User, error) {
-	u := &User{}
-	err := s.db.QueryRow(`SELECT id,username,password_hash FROM users WHERE username=?`, username).Scan(&u.ID, &u.Username, &u.PasswordHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return u, err
-}
-
-func (s *Store) CreateSession(userID int64, ttl time.Duration) (string, error) {
-	tok := RandomToken(32)
-	_, err := s.db.Exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)`, Hash(tok), userID, time.Now().Add(ttl).Unix())
-	return tok, err
-}
-
-func (s *Store) SessionUser(token string) (*User, error) {
-	u := &User{}
-	err := s.db.QueryRow(`SELECT u.id,u.username,u.password_hash FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires_at>?`, Hash(token), now()).Scan(&u.ID, &u.Username, &u.PasswordHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return u, err
-}
-
-func (s *Store) DeleteSession(token string) error {
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash=?`, Hash(token))
-	return err
 }
 
 // ---------- enrollment tokens ----------
