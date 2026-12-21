@@ -6,10 +6,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': 'http://localhost:8080',
-      '/install.sh': 'http://localhost:8080',
-      '/install.ps1': 'http://localhost:8080',
-      '/download': 'http://localhost:8080',
+      '/api': 'http://127.0.0.1:8080',
+      '/install.sh': 'http://127.0.0.1:8080',
+      '/install.ps1': 'http://127.0.0.1:8080',
+      '/download': 'http://127.0.0.1:8080',
     },
   },
   build: { outDir: 'dist', emptyOutDir: true },

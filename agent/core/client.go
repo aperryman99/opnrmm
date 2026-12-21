@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +32,15 @@ type Agent struct {
 	Log        *slog.Logger
 
 	jobs chan struct{} // limits concurrent scripts
+
+	seenMu sync.Mutex
+	seen   map[string]time.Time // signatures already executed (replay guard)
 }
+
+// ErrServerKeyChanged means the server presented a different signing key from
+// the one pinned at enrollment: either the server was rebuilt without its
+// master key, or something is impersonating it.
+var ErrServerKeyChanged = errors.New("server signing key does not match the pinned key; refusing to connect (re-enroll the device if the server was rebuilt)")
 
 // WSURL turns the configured server URL into the agent WebSocket URL.
 func WSURL(server string) (string, error) {
@@ -65,7 +75,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			backoff = time.Second // was a healthy session; reconnect quickly
 		}
 		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2)+1))
-		if errors.Is(err, ErrRejected) {
+		if errors.Is(err, ErrRejected) || errors.Is(err, ErrServerKeyChanged) {
 			wait = 5 * time.Minute
 		}
 		a.Log.Warn("disconnected from server", "err", err, "retry_in", wait.Round(time.Second))
@@ -133,12 +143,30 @@ func (a *Agent) session(ctx context.Context) error {
 	if json.Unmarshal(data, &env) != nil || env.Type != protocol.TypeWelcome || json.Unmarshal(env.Payload, &welcome) != nil {
 		return errors.New("unexpected handshake reply")
 	}
+	if a.Cfg.ServerKey != "" && welcome.ServerKey != a.Cfg.ServerKey {
+		return ErrServerKeyChanged
+	}
+	save := false
 	if welcome.AgentSecret != "" {
 		a.Cfg.AgentID, a.Cfg.AgentSecret, a.Cfg.EnrollToken = welcome.AgentID, welcome.AgentSecret, ""
+		save = true
+		a.Log.Info("enrolled with server", "agent_id", welcome.AgentID)
+	}
+	if a.Cfg.ServerKey == "" && welcome.ServerKey != "" {
+		if k, err := base64.StdEncoding.DecodeString(welcome.ServerKey); err != nil || len(k) != ed25519.PublicKeySize {
+			return errors.New("server sent an invalid signing key")
+		}
+		a.Cfg.ServerKey = welcome.ServerKey
+		save = true
+		a.Log.Info("pinned server signing key")
+	}
+	if save {
 		if err := a.Cfg.Save(a.ConfigPath); err != nil {
 			return fmt.Errorf("saving credentials: %w", err)
 		}
-		a.Log.Info("enrolled with server", "agent_id", welcome.AgentID)
+	}
+	if strings.HasPrefix(wsURL, "ws://") {
+		a.Log.Warn("connection to the server is not encrypted; use an https:// server URL")
 	}
 	a.Log.Info("connected to server", "server", a.Cfg.ServerURL, "agent_id", a.Cfg.AgentID)
 
@@ -180,7 +208,46 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 }
 
+// verify enforces command signatures once a server key is pinned.
+func (a *Agent) verify(env *protocol.Envelope) error {
+	if !protocol.Signed[env.Type] || a.Cfg.ServerKey == "" {
+		return nil
+	}
+	pub, _ := base64.StdEncoding.DecodeString(a.Cfg.ServerKey)
+	now := time.Now()
+	if err := protocol.Verify(pub, a.Cfg.AgentID, env, now); err != nil {
+		return err
+	}
+	a.seenMu.Lock()
+	defer a.seenMu.Unlock()
+	if a.seen == nil {
+		a.seen = map[string]time.Time{}
+	}
+	for s, t := range a.seen {
+		if now.Sub(t) > 2*protocol.SignatureMaxAge {
+			delete(a.seen, s)
+		}
+	}
+	if _, dup := a.seen[env.Sig]; dup {
+		return errors.New("command was already received (replay)")
+	}
+	a.seen[env.Sig] = now
+	return nil
+}
+
 func (a *Agent) handle(ctx context.Context, env protocol.Envelope, send func(string, string, any) error) {
+	if err := a.verify(&env); err != nil {
+		a.Log.Error("refused unauthenticated command", "type", env.Type, "id", env.ID, "err", err)
+		if env.Type == protocol.TypeRunScript {
+			var req protocol.RunScript
+			if json.Unmarshal(env.Payload, &req) == nil && req.JobID != "" {
+				_ = send(protocol.TypeJobResult, req.JobID, protocol.JobResult{JobID: req.JobID, ExitCode: -1, Error: "refused by agent: " + err.Error()})
+			}
+		} else if env.ID != "" {
+			_ = send(protocol.TypeProcList, env.ID, protocol.ProcList{Error: "refused by agent: " + err.Error()})
+		}
+		return
+	}
 	switch env.Type {
 	case protocol.TypeRunScript:
 		var req protocol.RunScript

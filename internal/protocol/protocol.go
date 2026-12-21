@@ -26,6 +26,10 @@ type Envelope struct {
 	Type    string          `json:"type"`
 	ID      string          `json:"id,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+
+	// Commands from the server are signed (see signing.go).
+	TS  int64  `json:"ts,omitempty"`  // unix seconds when the server signed it
+	Sig string `json:"sig,omitempty"` // base64 Ed25519 signature
 }
 
 // Hello is sent by the agent right after connecting. On first run the agent
@@ -43,6 +47,9 @@ type Welcome struct {
 	AgentID         string `json:"agent_id"`
 	AgentSecret     string `json:"agent_secret,omitempty"` // only on enrollment
 	MetricsInterval int    `json:"metrics_interval"`       // seconds
+	// ServerKey is the server's Ed25519 public key (base64). The agent pins it
+	// on first sight and from then on only runs commands signed with it.
+	ServerKey string `json:"server_key,omitempty"`
 }
 
 // Inventory is the static-ish description of the device.

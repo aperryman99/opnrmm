@@ -25,7 +25,7 @@ func (s *Server) publicURL(r *http.Request) string {
 		return strings.TrimRight(s.cfg.PublicURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if isHTTPS(r) { // X-Forwarded-Proto is only believed from a trusted proxy
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host

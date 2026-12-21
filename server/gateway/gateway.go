@@ -4,6 +4,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aperryman99/opnrmm/internal/protocol"
+	"github.com/aperryman99/opnrmm/server/secure"
 	"github.com/aperryman99/opnrmm/server/store"
 	"github.com/coder/websocket"
 )
@@ -37,13 +40,28 @@ type Hub struct {
 	st  *store.Store
 	log *slog.Logger
 
+	key       ed25519.PrivateKey // signs every command sent to agents
+	serverKey string             // base64 public key, sent in Welcome
+	clientIP  func(*http.Request) string
+	failures  *secure.Limiter // failed handshakes per IP
+	handshake chan struct{}   // bounds concurrent unauthenticated connections
+
 	mu      sync.RWMutex
 	conns   map[string]*conn
 	pending map[string]chan protocol.Envelope
 }
 
-func New(st *store.Store, log *slog.Logger) *Hub {
-	return &Hub{st: st, log: log, conns: map[string]*conn{}, pending: map[string]chan protocol.Envelope{}}
+// New creates the agent gateway. key signs commands; clientIP resolves the
+// real client address (honouring trusted proxies) for abuse limits.
+func New(st *store.Store, log *slog.Logger, key ed25519.PrivateKey, clientIP func(*http.Request) string) *Hub {
+	return &Hub{
+		st: st, log: log, key: key,
+		serverKey: base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+		clientIP:  clientIP,
+		failures:  secure.NewLimiter(20, 15*time.Minute),
+		handshake: make(chan struct{}, 256),
+		conns:     map[string]*conn{}, pending: map[string]chan protocol.Envelope{},
+	}
 }
 
 // Online reports whether a device has a live connection.
@@ -78,7 +96,7 @@ func (h *Hub) sendTo(id string, msg []byte) error {
 
 // DispatchJob sends a job to its device, or leaves it queued if offline.
 func (h *Hub) DispatchJob(j *store.Job, timeoutSec int) error {
-	msg, err := protocol.Encode(protocol.TypeRunScript, j.ID, protocol.RunScript{JobID: j.ID, Shell: j.Shell, Script: j.Body, TimeoutSec: timeoutSec})
+	msg, err := protocol.EncodeSigned(h.key, j.DeviceID, protocol.TypeRunScript, j.ID, protocol.RunScript{JobID: j.ID, Shell: j.Shell, Script: j.Body, TimeoutSec: timeoutSec})
 	if err != nil {
 		return err
 	}
@@ -100,7 +118,7 @@ func (h *Hub) Request(ctx context.Context, deviceID, typ string, payload any) (p
 		delete(h.pending, id)
 		h.mu.Unlock()
 	}()
-	msg, err := protocol.Encode(typ, id, payload)
+	msg, err := protocol.EncodeSigned(h.key, deviceID, typ, id, payload)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
@@ -117,20 +135,49 @@ func (h *Hub) Request(ctx context.Context, deviceID, typ string, payload any) (p
 
 // ServeHTTP handles GET /agent/ws.
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // agents are not browsers
+	ip := h.clientIP(r)
+	if !h.failures.Allow(ip) {
+		http.Error(w, "too many failed agent sign-ins from this address", http.StatusTooManyRequests)
+		return
+	}
+	select {
+	case h.handshake <- struct{}{}:
+	default:
+		http.Error(w, "server busy", http.StatusServiceUnavailable)
+		return
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			<-h.handshake
+		}
+	}
+	defer release()
+
+	// Agents are not browsers, so the Origin check is not needed; but a browser
+	// page must never be able to open this socket with a user's cookies.
+	if r.Header.Get("Origin") != "" {
+		http.Error(w, "browsers may not connect to the agent endpoint", http.StatusForbidden)
+		return
+	}
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(maxMessageBytes)
+	ws.SetReadLimit(256 << 10) // until authenticated, only a small hello is accepted
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	deviceID, err := h.handshake(ctx, ws)
+	deviceID, err := h.handshakeAgent(ctx, ws)
+	release()
 	if err != nil {
-		h.log.Warn("agent handshake failed", "remote", r.RemoteAddr, "err", err)
-		ws.Close(websocket.StatusPolicyViolation, err.Error())
+		h.failures.Fail(ip)
+		h.log.Warn("agent handshake failed", "remote", ip, "err", err)
+		ws.Close(websocket.StatusPolicyViolation, "authentication failed")
 		return
 	}
+	ws.SetReadLimit(maxMessageBytes)
 
 	c := &conn{deviceID: deviceID, send: make(chan []byte, 64), cancel: cancel}
 	h.mu.Lock()
@@ -139,7 +186,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.conns[deviceID] = c
 	h.mu.Unlock()
-	h.log.Info("agent connected", "device", deviceID, "remote", r.RemoteAddr)
+	h.log.Info("agent connected", "device", deviceID, "remote", ip)
 	if n, _ := h.st.ResolveAlerts(deviceID, "offline"); n > 0 {
 		h.st.Audit("system", "device.online", deviceID, "")
 	}
@@ -202,7 +249,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Hub) handshake(ctx context.Context, ws *websocket.Conn) (string, error) {
+func (h *Hub) handshakeAgent(ctx context.Context, ws *websocket.Conn) (string, error) {
 	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	_, data, err := ws.Read(hctx)
@@ -222,7 +269,7 @@ func (h *Hub) handshake(ctx context.Context, ws *websocket.Conn) (string, error)
 		Hostname: hello.Inventory.Hostname, OS: hello.Inventory.OS, Platform: hello.Inventory.Platform,
 		PlatformVersion: hello.Inventory.PlatformVersion, Arch: hello.Inventory.Arch, AgentVersion: hello.AgentVersion, Inventory: inv,
 	}
-	welcome := protocol.Welcome{MetricsInterval: MetricsInterval}
+	welcome := protocol.Welcome{MetricsInterval: MetricsInterval, ServerKey: h.serverKey}
 
 	switch {
 	case hello.AgentID != "" && hello.AgentSecret != "":
@@ -284,7 +331,7 @@ func (h *Hub) handle(deviceID string, env protocol.Envelope) {
 		case r.Error != "" || r.ExitCode != 0:
 			status = "failed"
 		}
-		if err := h.st.FinishJob(r.JobID, status, r.ExitCode, r.Stdout, r.Stderr, r.Error, r.DurationMS); err != nil {
+		if err := h.st.FinishJob(deviceID, r.JobID, status, r.ExitCode, r.Stdout, r.Stderr, r.Error, r.DurationMS); err != nil {
 			h.log.Error("finish job", "err", err)
 		}
 	default:
