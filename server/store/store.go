@@ -10,14 +10,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"time"
+
+	"github.com/aperryman99/opnrmm/server/secure"
 
 	_ "modernc.org/sqlite"
 )
 
 var ErrNotFound = errors.New("not found")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db       *sql.DB
+	sealer   *secure.Sealer // nil: no field encryption (tests only)
+	auditKey []byte
+	auditMu  sync.Mutex
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
@@ -106,16 +115,32 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 `
 
-func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+// Open opens (creating if needed) the database at path. Production callers pass
+// WithEncryption; legacy plaintext rows are encrypted in place on open.
+func Open(path string, opts ...Option) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: serialise writers, avoids SQLITE_BUSY
 	if _, err := db.Exec(schema); err != nil {
+		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	restrictFiles(path)
+	s := &Store{db: db}
+	for _, o := range opts {
+		if err := o(s); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating database: %w", err)
+	}
+	restrictFiles(path)
+	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -202,7 +227,8 @@ type EnrollToken struct {
 
 func (s *Store) CreateEnrollToken(label, site string, ttl time.Duration) (*EnrollToken, error) {
 	t := &EnrollToken{Token: RandomToken(16), Label: label, Site: site, CreatedAt: now(), ExpiresAt: time.Now().Add(ttl).Unix()}
-	_, err := s.db.Exec(`INSERT INTO enroll_tokens(token,label,site,created_at,expires_at) VALUES(?,?,?,?,?)`, t.Token, t.Label, t.Site, t.CreatedAt, t.ExpiresAt)
+	_, err := s.db.Exec(`INSERT INTO enroll_tokens(token,token_hash,label,site,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		s.seal(t.Token, "enroll_tokens.token"), Hash(t.Token), t.Label, t.Site, t.CreatedAt, t.ExpiresAt)
 	return t, err
 }
 
@@ -218,27 +244,31 @@ func (s *Store) ListEnrollTokens() ([]EnrollToken, error) {
 		if err := rows.Scan(&t.Token, &t.Label, &t.Site, &t.CreatedAt, &t.ExpiresAt, &t.Uses); err != nil {
 			return nil, err
 		}
+		if err := s.openAll(&t.Token, "enroll_tokens.token"); err != nil {
+			return nil, err
+		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) DeleteEnrollToken(token string) error {
-	_, err := s.db.Exec(`DELETE FROM enroll_tokens WHERE token=?`, token)
+	_, err := s.db.Exec(`DELETE FROM enroll_tokens WHERE token_hash=?`, Hash(token))
 	return err
 }
 
 // UseEnrollToken validates a token and increments its use count. Returns the site.
 func (s *Store) UseEnrollToken(token string) (string, error) {
 	var site string
-	err := s.db.QueryRow(`SELECT site FROM enroll_tokens WHERE token=? AND expires_at>?`, token, now()).Scan(&site)
+	h := Hash(token)
+	err := s.db.QueryRow(`SELECT site FROM enroll_tokens WHERE token_hash=? AND expires_at>?`, h, now()).Scan(&site)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.Exec(`UPDATE enroll_tokens SET uses=uses+1 WHERE token=?`, token)
+	_, err = s.db.Exec(`UPDATE enroll_tokens SET uses=uses+1 WHERE token_hash=?`, h)
 	return site, err
 }
 
@@ -268,7 +298,8 @@ type DeviceInfo struct {
 
 func (s *Store) CreateDevice(id, secret, site string, info DeviceInfo) error {
 	_, err := s.db.Exec(`INSERT INTO devices(id,secret_hash,site,hostname,os,platform,platform_version,arch,agent_version,inventory,enrolled_at,last_seen)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, Hash(secret), site, info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.Arch, info.AgentVersion, string(info.Inventory), now(), now())
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, Hash(secret), site, info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.Arch, info.AgentVersion,
+		s.seal(string(info.Inventory), "devices.inventory"), now(), now())
 	return err
 }
 
@@ -281,12 +312,12 @@ func (s *Store) AuthDevice(id, secret string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return h == Hash(secret), nil
+	return secretEqual(h, Hash(secret)), nil
 }
 
 func (s *Store) UpdateDeviceInfo(id string, info DeviceInfo) error {
 	_, err := s.db.Exec(`UPDATE devices SET hostname=?,os=?,platform=?,platform_version=?,arch=?,agent_version=?,inventory=?,last_seen=? WHERE id=?`,
-		info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.Arch, info.AgentVersion, string(info.Inventory), now(), id)
+		info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.Arch, info.AgentVersion, s.seal(string(info.Inventory), "devices.inventory"), now(), id)
 	return err
 }
 
@@ -312,10 +343,13 @@ func (s *Store) PruneMetrics(olderThan time.Duration) error {
 const deviceCols = `d.id,d.site,d.hostname,d.os,d.platform,d.platform_version,d.arch,d.agent_version,d.inventory,d.last_metrics,d.enrolled_at,d.last_seen,
 	(SELECT COUNT(*) FROM alerts a WHERE a.device_id=d.id AND a.resolved_at IS NULL)`
 
-func scanDevice(sc interface{ Scan(...any) error }) (*Device, error) {
+func (s *Store) scanDevice(sc interface{ Scan(...any) error }) (*Device, error) {
 	d := &Device{}
 	var inv, met string
-	err := sc.Scan(&d.ID, &d.Site, &d.Hostname, &d.OS, &d.Platform, &d.PlatformVersion, &d.Arch, &d.AgentVersion, &inv, &met, &d.EnrolledAt, &d.LastSeen, &d.OpenAlerts)
+	if err := sc.Scan(&d.ID, &d.Site, &d.Hostname, &d.OS, &d.Platform, &d.PlatformVersion, &d.Arch, &d.AgentVersion, &inv, &met, &d.EnrolledAt, &d.LastSeen, &d.OpenAlerts); err != nil {
+		return d, err
+	}
+	err := s.openAll(&inv, "devices.inventory")
 	d.Inventory, d.LastMetrics = json.RawMessage(inv), json.RawMessage(met)
 	return d, err
 }
@@ -328,7 +362,7 @@ func (s *Store) ListDevices() ([]*Device, error) {
 	defer rows.Close()
 	out := []*Device{}
 	for rows.Next() {
-		d, err := scanDevice(rows)
+		d, err := s.scanDevice(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -338,7 +372,7 @@ func (s *Store) ListDevices() ([]*Device, error) {
 }
 
 func (s *Store) GetDevice(id string) (*Device, error) {
-	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices d WHERE d.id=?`, id))
+	d, err := s.scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices d WHERE d.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -408,6 +442,9 @@ func (s *Store) ListScripts() ([]Script, error) {
 		if err := rows.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Shell, &sc.Body, &sc.OS, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
 			return nil, err
 		}
+		if err := s.openAll(&sc.Body, "scripts.body"); err != nil {
+			return nil, err
+		}
 		out = append(out, sc)
 	}
 	return out, rows.Err()
@@ -420,13 +457,16 @@ func (s *Store) GetScript(id int64) (*Script, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return sc, err
+	if err != nil {
+		return nil, err
+	}
+	return sc, s.openAll(&sc.Body, "scripts.body")
 }
 
 func (s *Store) SaveScript(sc *Script) error {
 	t := now()
 	if sc.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO scripts(name,description,shell,body,os,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, sc.Name, sc.Description, sc.Shell, sc.Body, sc.OS, t, t)
+		res, err := s.db.Exec(`INSERT INTO scripts(name,description,shell,body,os,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, sc.Name, sc.Description, sc.Shell, s.seal(sc.Body, "scripts.body"), sc.OS, t, t)
 		if err != nil {
 			return err
 		}
@@ -435,7 +475,7 @@ func (s *Store) SaveScript(sc *Script) error {
 		return nil
 	}
 	sc.UpdatedAt = t
-	_, err := s.db.Exec(`UPDATE scripts SET name=?,description=?,shell=?,body=?,os=?,updated_at=? WHERE id=?`, sc.Name, sc.Description, sc.Shell, sc.Body, sc.OS, t, sc.ID)
+	_, err := s.db.Exec(`UPDATE scripts SET name=?,description=?,shell=?,body=?,os=?,updated_at=? WHERE id=?`, sc.Name, sc.Description, sc.Shell, s.seal(sc.Body, "scripts.body"), sc.OS, t, sc.ID)
 	return err
 }
 
@@ -467,7 +507,7 @@ type Job struct {
 func (s *Store) CreateJob(j *Job) error {
 	j.CreatedAt = now()
 	_, err := s.db.Exec(`INSERT INTO jobs(id,device_id,name,shell,body,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-		j.ID, j.DeviceID, j.Name, j.Shell, j.Body, j.Status, j.CreatedBy, j.CreatedAt)
+		j.ID, j.DeviceID, j.Name, j.Shell, s.seal(j.Body, "jobs.body"), j.Status, j.CreatedBy, j.CreatedAt)
 	return err
 }
 
@@ -476,18 +516,24 @@ func (s *Store) SetJobStatus(id, status string) error {
 	return err
 }
 
-func (s *Store) FinishJob(id, status string, exit int, stdout, stderr, errMsg string, durMS int64) error {
-	_, err := s.db.Exec(`UPDATE jobs SET status=?,exit_code=?,stdout=?,stderr=?,error=?,duration_ms=?,finished_at=? WHERE id=?`,
-		status, exit, stdout, stderr, errMsg, durMS, now(), id)
+// FinishJob records a job's result. Only the device the job was sent to can
+// finish it, and only once, so one agent cannot overwrite another's results.
+func (s *Store) FinishJob(deviceID, id, status string, exit int, stdout, stderr, errMsg string, durMS int64) error {
+	_, err := s.db.Exec(`UPDATE jobs SET status=?,exit_code=?,stdout=?,stderr=?,error=?,duration_ms=?,finished_at=?
+		WHERE id=? AND device_id=? AND status IN ('queued','running')`,
+		status, exit, s.seal(stdout, "jobs.stdout"), s.seal(stderr, "jobs.stderr"), s.seal(errMsg, "jobs.error"), durMS, now(), id, deviceID)
 	return err
 }
 
 const jobCols = `j.id,j.device_id,COALESCE(d.hostname,''),j.name,j.shell,j.body,j.status,j.exit_code,j.stdout,j.stderr,j.error,j.duration_ms,j.created_by,j.created_at,j.finished_at`
 
-func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
+func (s *Store) scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	j := &Job{}
 	var exit, fin sql.NullInt64
 	err := sc.Scan(&j.ID, &j.DeviceID, &j.Hostname, &j.Name, &j.Shell, &j.Body, &j.Status, &exit, &j.Stdout, &j.Stderr, &j.Error, &j.DurationMS, &j.CreatedBy, &j.CreatedAt, &fin)
+	if err == nil {
+		err = s.openAll(&j.Body, "jobs.body", &j.Stdout, "jobs.stdout", &j.Stderr, "jobs.stderr", &j.Error, "jobs.error")
+	}
 	if exit.Valid {
 		v := int(exit.Int64)
 		j.ExitCode = &v
@@ -499,7 +545,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 }
 
 func (s *Store) GetJob(id string) (*Job, error) {
-	j, err := scanJob(s.db.QueryRow(`SELECT `+jobCols+` FROM jobs j LEFT JOIN devices d ON d.id=j.device_id WHERE j.id=?`, id))
+	j, err := s.scanJob(s.db.QueryRow(`SELECT `+jobCols+` FROM jobs j LEFT JOIN devices d ON d.id=j.device_id WHERE j.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -523,7 +569,7 @@ func (s *Store) ListJobs(deviceID string, limit int) ([]*Job, error) {
 	defer rows.Close()
 	out := []*Job{}
 	for rows.Next() {
-		j, err := scanJob(rows)
+		j, err := s.scanJob(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -541,7 +587,7 @@ func (s *Store) QueuedJobs(deviceID string) ([]*Job, error) {
 	defer rows.Close()
 	out := []*Job{}
 	for rows.Next() {
-		j, err := scanJob(rows)
+		j, err := s.scanJob(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -639,8 +685,21 @@ type AuditEntry struct {
 	Detail string `json:"detail"`
 }
 
+// Audit appends an entry. With encryption on, each entry carries an HMAC over
+// the previous entry's HMAC, making the log tamper-evident (see VerifyAudit).
 func (s *Store) Audit(actor, action, target, detail string) {
-	_, _ = s.db.Exec(`INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)`, now(), actor, action, target, detail)
+	if s.auditKey == nil {
+		_, _ = s.db.Exec(`INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)`, now(), actor, action, target, detail)
+		return
+	}
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	var lastID int64
+	var prev string
+	_ = s.db.QueryRow(`SELECT id, mac FROM audit ORDER BY id DESC LIMIT 1`).Scan(&lastID, &prev)
+	id, ts := lastID+1, now()
+	_, _ = s.db.Exec(`INSERT INTO audit(id,ts,actor,action,target,detail,mac) VALUES(?,?,?,?,?,?,?)`,
+		id, ts, actor, action, target, detail, s.auditMAC(prev, id, ts, actor, action, target, detail))
 }
 
 func (s *Store) ListAudit(limit int) ([]AuditEntry, error) {

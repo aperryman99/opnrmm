@@ -54,7 +54,7 @@ func TestAgentEndToEnd(t *testing.T) {
 	// The agent saves its credentials right after the server's welcome.
 	waitFor(t, "agent credentials saved", func() bool {
 		saved, err := core.LoadConfig(cfgPath)
-		return err == nil && saved.AgentID == dev.ID && saved.AgentSecret != "" && saved.EnrollToken == ""
+		return err == nil && saved.AgentID == dev.ID && saved.AgentSecret != "" && saved.EnrollToken == "" && saved.ServerKey != ""
 	})
 
 	shell, script := "sh", "echo opnrmm-ok"

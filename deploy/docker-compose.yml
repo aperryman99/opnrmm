@@ -1,19 +1,26 @@
-# Quick start:  docker compose -f deploy/docker-compose.yml up -d
-# Then open http://<host>:8080 and sign in as admin with the password below
-# (or read it with: docker compose -f deploy/docker-compose.yml logs opnrmm).
+# Local / evaluation setup: the UI is reachable only from this machine.
+#   docker compose -f deploy/docker-compose.yml up -d
+# Then open http://127.0.0.1:8080 and sign in as admin with the password from
+#   docker compose -f deploy/docker-compose.yml logs opnrmm
+# To put OPNRMM on the internet, use docker-compose.internet.yml instead
+# (automatic HTTPS). See docs/security.md.
 services:
   opnrmm:
     build: ..
     image: opnrmm/server:latest
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # loopback only, so plain HTTP never leaves the host
     environment:
-      # URL your endpoints use to reach this server. Put it behind HTTPS in production.
-      OPNRMM_PUBLIC_URL: ${OPNRMM_PUBLIC_URL:-}
+      OPNRMM_LISTEN: ":8080"
+      OPNRMM_INSECURE_HTTP: "true" # acceptable only because the port is bound to 127.0.0.1 above
       OPNRMM_ADMIN_PASSWORD: ${OPNRMM_ADMIN_PASSWORD:-}
     volumes:
       - opnrmm-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   opnrmm-data:

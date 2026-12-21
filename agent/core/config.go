@@ -14,6 +14,9 @@ type Config struct {
 	EnrollToken string `json:"enroll_token,omitempty"` // cleared after enrollment
 	AgentID     string `json:"agent_id,omitempty"`
 	AgentSecret string `json:"agent_secret,omitempty"`
+	// ServerKey is the server's command-signing public key, pinned on first
+	// connection. Commands not signed with it are refused.
+	ServerKey string `json:"server_key,omitempty"`
 }
 
 // DefaultConfigPath is where the installed agent keeps its config.

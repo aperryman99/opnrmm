@@ -1,0 +1,32 @@
+# Internet-facing setup with automatic HTTPS from Let's Encrypt.
+#   1. Point a DNS name (e.g. rmm.example.com) at this server's public IP.
+#   2. Open ports 80 and 443 in your firewall / cloud security list.
+#   3. OPNRMM_DOMAIN=rmm.example.com OPNRMM_ACME_EMAIL=you@example.com \
+#        docker compose -f deploy/docker-compose.internet.yml up -d
+# The certificate is issued on the first HTTPS request and renewed automatically.
+# Back up the opnrmm-data volume, and keep a separate copy of /data/master.key:
+# without it the encrypted data cannot be read. See docs/security.md.
+services:
+  opnrmm:
+    build: ..
+    image: opnrmm/server:latest
+    restart: unless-stopped
+    ports:
+      - "80:8080"  # redirects to HTTPS and answers Let's Encrypt challenges
+      - "443:8443" # the dashboard and the agent connection, TLS only
+    environment:
+      OPNRMM_DOMAIN: ${OPNRMM_DOMAIN:?set OPNRMM_DOMAIN to your public DNS name}
+      OPNRMM_ACME_EMAIL: ${OPNRMM_ACME_EMAIL:-}
+      OPNRMM_LISTEN: ":8443"
+      OPNRMM_HTTP_LISTEN: ":8080"
+      OPNRMM_PUBLIC_URL: https://${OPNRMM_DOMAIN}
+      OPNRMM_ADMIN_PASSWORD: ${OPNRMM_ADMIN_PASSWORD:-}
+    volumes:
+      - opnrmm-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  opnrmm-data:
