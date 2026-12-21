@@ -1,0 +1,19 @@
+# Quick start:  docker compose -f deploy/docker-compose.yml up -d
+# Then open http://<host>:8080 and sign in as admin with the password below
+# (or read it with: docker compose -f deploy/docker-compose.yml logs opnrmm).
+services:
+  opnrmm:
+    build: ..
+    image: opnrmm/server:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # URL your endpoints use to reach this server. Put it behind HTTPS in production.
+      OPNRMM_PUBLIC_URL: ${OPNRMM_PUBLIC_URL:-}
+      OPNRMM_ADMIN_PASSWORD: ${OPNRMM_ADMIN_PASSWORD:-}
+    volumes:
+      - opnrmm-data:/data
+
+volumes:
+  opnrmm-data:

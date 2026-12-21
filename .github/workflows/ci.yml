@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web UI
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Vet and test
+        run: go vet ./... && go test ./...
+      - name: Build server and agent
+        run: |
+          go build -o opnrmm-server-ci ./server/cmd/opnrmm-server
+          go build -o opnrmm-agent-ci ./agent/cmd/opnrmm-agent
+      - name: Agent smoke test
+        run: ./opnrmm-agent-ci info
+        shell: bash

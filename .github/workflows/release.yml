@@ -1,0 +1,37 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build everything
+        run: make release VERSION=${GITHUB_REF_NAME}
+      - name: Package
+        run: |
+          mkdir -p out
+          for f in dist/servers/*; do
+            name=$(basename "$f"); base=${name%.exe}; dir=pkg/$base
+            mkdir -p "$dir"; cp "$f" "$dir/"; cp -r dist/agents "$dir/agents"; cp README.md LICENSE "$dir/"
+            if [[ $name == *windows* ]]; then (cd pkg && zip -qr "../out/$base.zip" "$base"); else tar -C pkg -czf "out/$base.tar.gz" "$base"; fi
+          done
+          cp dist/agents/* out/
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true

@@ -1,0 +1,9 @@
+/dist/
+/data/
+node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.db
+*.db-*
+.DS_Store
+*.tsbuildinfo
