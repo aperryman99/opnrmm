@@ -9,6 +9,6 @@ Early prototype for a lab or trusted network. **Do not expose this server to the
 
 The server installer starts the server and dashboard at http://127.0.0.1:8080. It only accepts connections from the same machine until you change that. The [installation guide](https://github.com/aperryman99/opnrmm/blob/TAG/docs/install.md) shows how, and where to find the first admin password.
 
-The installers are **not code-signed yet**, so Windows SmartScreen and macOS Gatekeeper will warn before opening them. Check downloads against `SHA256SUMS`.
+The installers are **not code-signed yet**, so Windows SmartScreen and macOS Gatekeeper will warn before opening them, and `dnf` needs `--nogpgcheck`. Check downloads against `SHA256SUMS`.
 
 The `.zip`/`.tar.gz` archives and bare agent binaries are for manual installs.

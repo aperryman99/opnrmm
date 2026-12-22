@@ -2,7 +2,7 @@
 
 Install the **server** on one machine, then the **agent** on each device you want to manage. Download both from the [Releases page](https://github.com/aperryman99/opnrmm/releases).
 
-The installers are not code-signed yet. Windows shows a SmartScreen prompt (**More info**, then **Run anyway**). macOS blocks the first open; allow it under **System Settings > Privacy & Security > Open Anyway**. Compare the file with `SHA256SUMS` from the release first.
+The installers are not code-signed yet. Windows shows a SmartScreen prompt (**More info**, then **Run anyway**). macOS blocks the first open; allow it under **System Settings > Privacy & Security > Open Anyway**. Fedora and RHEL need `--nogpgcheck`. Compare the file with `SHA256SUMS` from the release first.
 
 ## 1. Install the server
 
@@ -11,7 +11,7 @@ The installers are not code-signed yet. Windows shows a SmartScreen prompt (**Mo
 | Windows | Open the `opnrmm-server` MSI |
 | macOS | Open the `opnrmm-server` PKG |
 | Debian, Ubuntu | `sudo apt install ./opnrmm-server-*.deb` |
-| Fedora, RHEL | `sudo dnf install ./opnrmm-server-*.rpm` |
+| Fedora, RHEL | `sudo dnf install --nogpgcheck ./opnrmm-server-*.rpm` |
 
 The server runs as a system service. Open http://127.0.0.1:8080 on that machine and sign in as `admin`. The first password is in:
 
@@ -49,7 +49,7 @@ In the dashboard, open **Add device** and create a token.
 | Windows, silent | `msiexec /i opnrmm-agent-VERSION-windows-x64.msi /qn SERVER_URL=https://rmm.example.com TOKEN=...` |
 | macOS | Open the `opnrmm-agent` PKG, then run the command below |
 | Debian, Ubuntu | `sudo apt install ./opnrmm-agent-*.deb`, then run the command below |
-| Fedora, RHEL | `sudo dnf install ./opnrmm-agent-*.rpm`, then run the command below |
+| Fedora, RHEL | `sudo dnf install --nogpgcheck ./opnrmm-agent-*.rpm`, then run the command below |
 
 ```sh
 sudo opnrmm-agent install --server https://rmm.example.com --token TOKEN

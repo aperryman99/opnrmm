@@ -9,7 +9,10 @@ server=./opnrmm-server-${version#v}-linux-amd64.$fmt agent=./opnrmm-agent-${vers
 if [ "$fmt" = deb ]; then
   add() { apt-get install -y --reinstall "$1"; }; del() { apt-get remove -y "$1"; }
 else
-  add() { rpm -U --replacepkgs "$1"; }; del() { rpm -e "$1"; }
+  # The packages are unsigned, so dnf must be told to accept that.
+  add() { local cmd=install; if rpm -q "$(rpm -qp --nosignature --qf '%{NAME}' "$1")" >/dev/null; then cmd=reinstall; fi
+          dnf $cmd -y --nogpgcheck "$1"; }
+  del() { dnf remove -y "$1"; }
 fi
 
 add "$server"
