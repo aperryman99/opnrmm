@@ -22,7 +22,7 @@
 
     <Feature Id="Main" Title="OPNRMM Agent">
       <Component Directory="INSTALLFOLDER" Guid="3C7D9A54-2B1E-4F6A-9D38-5E8F7A6B4C32">
-        <File Id="AgentExe" Source="dist\agents\opnrmm-agent-windows-$(var.GoArch).exe" Name="opnrmm-agent.exe" KeyPath="yes" />
+        <File Id="AgentExe" Source="$(var.Dist)\agents\opnrmm-agent-windows-$(var.GoArch).exe" Name="opnrmm-agent.exe" KeyPath="yes" />
         <Environment Id="AgentPath" Name="PATH" Action="set" Part="last" System="yes" Value="[INSTALLFOLDER]" />
         <ServiceInstall Name="opnrmm-agent" DisplayName="OPNRMM Agent" Description="OPNRMM remote monitoring and management agent"
                         Type="ownProcess" Start="auto" ErrorControl="normal" Arguments="run">
@@ -32,7 +32,7 @@
         <ServiceControl Id="AgentService" Name="opnrmm-agent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
       </Component>
       <!-- Holds the device's credentials: SYSTEM and Administrators only. -->
-      <Component Directory="DataFolder" Guid="8A4E6F1B-7C2D-4B93-A5F0-1D9C3E7B6A43" KeyPath="yes">
+      <Component Id="DataFolder" Directory="DataFolder" Guid="8A4E6F1B-7C2D-4B93-A5F0-1D9C3E7B6A43" KeyPath="yes">
         <CreateFolder>
           <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
         </CreateFolder>

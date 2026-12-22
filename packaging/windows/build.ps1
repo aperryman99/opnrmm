@@ -13,7 +13,7 @@ wix extension add --global WixToolset.Util.wixext/5.0.2
 
 function Build-Msi($app, $arch, $goArch) {
   wix build "packaging\windows\$app.wxs" -arch $arch -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
-    -d "Version=$msiVersion" -d "GoArch=$goArch" -pdbtype none -o "out\opnrmm-$app-$name-windows-$arch.msi"
+    -d "Version=$msiVersion" -d "GoArch=$goArch" -d "Dist=$PWD\dist" -pdbtype none -o "out\opnrmm-$app-$name-windows-$arch.msi"
 }
 Build-Msi server x64 amd64
 Build-Msi agent x64 amd64

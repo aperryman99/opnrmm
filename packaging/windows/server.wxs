@@ -30,7 +30,7 @@
 
     <Feature Id="Main" Title="OPNRMM Server">
       <Component Directory="INSTALLFOLDER" Guid="6F0E2B62-61B7-4B5B-8E53-0A7A5D8E9C11">
-        <File Id="ServerExe" Source="dist\servers\opnrmm-server-windows-amd64.exe" Name="opnrmm-server.exe" KeyPath="yes" />
+        <File Id="ServerExe" Source="$(var.Dist)\servers\opnrmm-server-windows-amd64.exe" Name="opnrmm-server.exe" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="Software\OPNRMM\Server" Name="Args" Type="string" Value="[SERVER_ARGS]" />
         <Environment Id="ServerPath" Name="PATH" Action="set" Part="last" System="yes" Value="[INSTALLFOLDER]" />
         <ServiceInstall Name="opnrmm-server" DisplayName="OPNRMM Server" Description="OPNRMM remote monitoring and management server"
@@ -41,12 +41,12 @@
         <ServiceControl Id="ServerService" Name="opnrmm-server" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
       </Component>
       <!-- Holds the database and the first admin password: SYSTEM and Administrators only. -->
-      <Component Directory="DataFolder" Guid="D35B7B0C-4A0F-4E0C-8B0D-7B9E4F0A2C21" KeyPath="yes">
+      <Component Id="DataFolder" Directory="DataFolder" Guid="D35B7B0C-4A0F-4E0C-8B0D-7B9E4F0A2C21" KeyPath="yes">
         <CreateFolder>
           <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
         </CreateFolder>
       </Component>
-      <Files Directory="AgentsFolder" Include="dist\agents\**" />
+      <Files Directory="AgentsFolder" Include="$(var.Dist)\agents\**" />
     </Feature>
 
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open http://127.0.0.1:8080 and sign in as admin. The first password is in C:\ProgramData\OPNRMM\server\initial-admin-password.txt (open it from Notepad run as administrator)." />
