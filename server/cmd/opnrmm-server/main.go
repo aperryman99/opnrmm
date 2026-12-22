@@ -99,6 +99,9 @@ func main() {
 		cfg.AgentsDir = filepath.Join(cfg.DataDir, "agents")
 		// Release archives ship agents/ next to the server binary.
 		if exe, err := os.Executable(); err == nil {
+			if real, err := filepath.EvalSymlinks(exe); err == nil {
+				exe = real // packages link the server into the PATH
+			}
 			if d := filepath.Join(filepath.Dir(exe), "agents"); dirExists(d) {
 				cfg.AgentsDir = d
 			}
@@ -119,6 +122,11 @@ func main() {
 	})
 	if err != nil {
 		fatal(err)
+	}
+
+	if cmd == "install" { // allow re-install, to change the service's flags
+		_ = svc.Stop()
+		_ = svc.Uninstall()
 	}
 
 	switch cmd {

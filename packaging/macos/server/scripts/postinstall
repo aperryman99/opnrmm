@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+mkdir -p /usr/local/bin
+ln -sf /usr/local/opnrmm/opnrmm-server /usr/local/bin/opnrmm-server
+if [ -f /Library/LaunchDaemons/opnrmm-server.plist ]; then
+  # Upgrade: keep the service exactly as the admin configured it.
+  /usr/local/opnrmm/opnrmm-server restart
+else
+  # Loopback only until the admin chooses how to expose it.
+  /usr/local/opnrmm/opnrmm-server install --listen 127.0.0.1:8080
+fi

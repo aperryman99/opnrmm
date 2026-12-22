@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dialog flow shared by both installers: Welcome, (agent only: Connect), Ready, Progress, Exit. -->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?ifdef HasConnectDlg ?>
+    <?define AfterWelcome = "ConnectDlg" ?>
+  <?else?>
+    <?define AfterWelcome = "VerifyReadyDlg" ?>
+  <?endif?>
+  <UI Id="OpnrmmUI">
+    <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+    <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+    <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+    <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+    <DialogRef Id="ErrorDlg" />
+    <DialogRef Id="FatalError" />
+    <DialogRef Id="FilesInUse" />
+    <DialogRef Id="MsiRMFilesInUse" />
+    <DialogRef Id="PrepareDlg" />
+    <DialogRef Id="ProgressDlg" />
+    <DialogRef Id="ResumeDlg" />
+    <DialogRef Id="UserExit" />
+
+    <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="$(var.AfterWelcome)" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+    <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+    <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="$(var.AfterWelcome)" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND &quot;$(var.AfterWelcome)&quot; &lt;&gt; &quot;VerifyReadyDlg&quot;" />
+    <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="WIX_UPGRADE_DETECTED OR (NOT Installed AND &quot;$(var.AfterWelcome)&quot; = &quot;VerifyReadyDlg&quot;)" />
+    <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition="Installed" />
+    <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+    <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+    <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+    <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+    <?ifdef HasConnectDlg ?>
+    <Dialog Id="ConnectDlg" Width="370" Height="270" Title="[ProductName] Setup">
+      <Control Id="Url" Type="Edit" X="20" Y="78" Width="330" Height="18" Property="SERVER_URL" TabSkip="no" />
+      <Control Id="Token" Type="Edit" X="20" Y="126" Width="330" Height="18" Property="TOKEN" TabSkip="no" />
+      <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+        <Publish Event="NewDialog" Value="WelcomeDlg" />
+      </Control>
+      <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+        <Publish Event="SpawnDialog" Value="ConnectMissingDlg" Condition="NOT SERVER_URL OR NOT TOKEN" Order="1" />
+        <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="SERVER_URL AND TOKEN" Order="2" />
+      </Control>
+      <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+        <Publish Event="SpawnDialog" Value="CancelDlg" />
+      </Control>
+      <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+      <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Connect to your server" />
+      <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Create a token under Add device in the OPNRMM dashboard." />
+      <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+      <Control Id="UrlLabel" Type="Text" X="20" Y="62" Width="330" Height="13" NoPrefix="yes" Text="Server address, for example https://rmm.example.com" />
+      <Control Id="TokenLabel" Type="Text" X="20" Y="110" Width="330" Height="13" NoPrefix="yes" Text="Enrollment token" />
+      <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+    </Dialog>
+    <Dialog Id="ConnectMissingDlg" Width="260" Height="85" Title="[ProductName] Setup">
+      <Control Id="OK" Type="PushButton" X="102" Y="57" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+        <Publish Event="EndDialog" Value="Return" />
+      </Control>
+      <Control Id="Text" Type="Text" X="20" Y="20" Width="220" Height="30" NoPrefix="yes" Text="Enter both the server address and the enrollment token." />
+    </Dialog>
+    <?endif?>
+  </UI>
+  <UIRef Id="WixUI_Common" />
+</Include>

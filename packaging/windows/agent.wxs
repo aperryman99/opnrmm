@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="OPNRMM Agent" Manufacturer="OPNRMM" Version="$(var.Version)" Scope="perMachine"
+           UpgradeCode="B1A3F0B5-0C0E-4D57-A0A6-2E1D3C4B5F62">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/aperryman99/opnrmm" />
+
+    <!-- Silent deployment: msiexec /i opnrmm-agent.msi /qn SERVER_URL=https://rmm.example.com TOKEN=...
+         Without them the service is installed and waits for "opnrmm-agent configure". -->
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="TOKEN" Secure="yes" Hidden="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Name="OPNRMM">
+        <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataFolder" Name="OPNRMM" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="OPNRMM Agent">
+      <Component Directory="INSTALLFOLDER" Guid="3C7D9A54-2B1E-4F6A-9D38-5E8F7A6B4C32">
+        <File Id="AgentExe" Source="$(var.Dist)\agents\opnrmm-agent-windows-$(var.GoArch).exe" Name="opnrmm-agent.exe" KeyPath="yes" />
+        <Environment Id="AgentPath" Name="PATH" Action="set" Part="last" System="yes" Value="[INSTALLFOLDER]" />
+        <ServiceInstall Name="opnrmm-agent" DisplayName="OPNRMM Agent" Description="OPNRMM remote monitoring and management agent"
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Arguments="run">
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="AgentService" Name="opnrmm-agent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <!-- Holds the device's credentials: SYSTEM and Administrators only. -->
+      <Component Id="DataFolder" Directory="DataFolder" Guid="8A4E6F1B-7C2D-4B93-A5F0-1D9C3E7B6A43" KeyPath="yes">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+      </Component>
+    </Feature>
+
+    <CustomAction Id="ConfigureAgent" FileRef="AgentExe" ExeCommand="configure --server &quot;[SERVER_URL]&quot; --token &quot;[TOKEN]&quot;"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureAgent" After="InstallFiles" Condition="SERVER_URL AND TOKEN AND NOT REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="The agent is running as a Windows service. This device appears in the OPNRMM dashboard within a few seconds." />
+    <?define HasConnectDlg = 1 ?>
+    <?include ui.wxi ?>
+  </Package>
+</Wix>

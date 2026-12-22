@@ -1,0 +1,21 @@
+# nfpm config for the opnrmm-agent DEB and RPM. See packaging/linux/build.sh.
+name: opnrmm-agent
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+maintainer: OPNRMM contributors <noreply@github.com>
+description: |
+  OPNRMM remote monitoring and management agent.
+homepage: https://github.com/aperryman99/opnrmm
+license: Apache-2.0
+contents:
+  - src: dist/agents/opnrmm-agent-linux-${ARCH}
+    dst: /usr/bin/opnrmm-agent
+    expand: true
+    file_info: {mode: 0755}
+  - src: LICENSE
+    dst: /usr/share/doc/opnrmm-agent/LICENSE
+scripts:
+  postinstall: packaging/linux/agent-postinstall.sh
+  preremove: packaging/linux/agent-preremove.sh

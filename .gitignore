@@ -1,4 +1,6 @@
 /dist/
+/out/
+/pkg/
 /data/
 node_modules/
 web/dist/*

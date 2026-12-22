@@ -44,6 +44,8 @@ OPNRMM is a self-hosted RMM built around three things IT teams and MSPs actually
 
 ## Install the server
 
+**Installers** for Windows (MSI), macOS (PKG) and Linux (DEB, RPM) are on the [Releases page](https://github.com/aperryman99/opnrmm/releases). [docs/install.md](docs/install.md) covers installing, connecting devices, upgrading and removing them. Docker and plain archives work too:
+
 ### Option 1: Docker
 
 ```sh
@@ -105,7 +107,8 @@ Planned (see the project plan): mutual TLS per agent, signed scripts verified on
 - [ ] Scheduled scripts and policies-as-code (YAML)
 - [ ] Remote shell and file browser, then WebRTC remote desktop
 - [ ] Email, Slack, Teams and webhook notifications
-- [ ] Signed MSI, notarized PKG, DEB/RPM packages
+- [x] MSI, PKG, DEB and RPM installers
+- [ ] Code-signed MSI and notarized PKG
 - [ ] PostgreSQL backend for large fleets
 
 ## License
