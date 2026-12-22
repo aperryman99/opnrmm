@@ -100,7 +100,8 @@ jobs:
     needs: binaries
     env:
       VERSION: ${{ needs.binaries.outputs.version }}
-    runs-on: macos-latest
+    # Intel: GitHub often has no free Apple silicon runners and gives up after 15 minutes.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
