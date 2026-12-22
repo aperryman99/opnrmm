@@ -1,4 +1,4 @@
-Early prototype: fine for a lab, not yet for production devices.
+Early prototype for a lab or trusted network. **Do not expose this server to the internet yet:** two-factor sign-in, encryption of stored data and signed agent commands are still in review ([#1](https://github.com/aperryman99/opnrmm/pull/1), [#2](https://github.com/aperryman99/opnrmm/pull/2)) and are not in this release.
 
 | | Server | Agent (on each device) |
 |---|---|---|
