@@ -1,0 +1,28 @@
+# nfpm config for the opnrmm-server DEB and RPM. See packaging/linux/build.sh.
+name: opnrmm-server
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+maintainer: OPNRMM contributors <noreply@github.com>
+description: |
+  OPNRMM remote monitoring and management server.
+  Includes the web dashboard and the agents for every supported platform.
+homepage: https://github.com/aperryman99/opnrmm
+license: Apache-2.0
+contents:
+  - src: dist/servers/opnrmm-server-linux-${ARCH}
+    dst: /opt/opnrmm/opnrmm-server
+    expand: true
+    file_info: {mode: 0755}
+  - src: dist/agents/*
+    dst: /opt/opnrmm/agents/
+    file_info: {mode: 0755}
+  - src: /opt/opnrmm/opnrmm-server
+    dst: /usr/bin/opnrmm-server
+    type: symlink
+  - src: LICENSE
+    dst: /usr/share/doc/opnrmm-server/LICENSE
+scripts:
+  postinstall: packaging/linux/server-postinstall.sh
+  preremove: packaging/linux/server-preremove.sh

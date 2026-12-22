@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ -f /Library/LaunchDaemons/opnrmm-agent.plist ]; then
+  /usr/local/bin/opnrmm-agent restart
+fi

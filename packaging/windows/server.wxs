@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="OPNRMM Server" Manufacturer="OPNRMM" Version="$(var.Version)" Scope="perMachine"
+           UpgradeCode="0D6B1C0E-6B0B-4C0B-9B7E-6E0B52C3D8A1">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/aperryman99/opnrmm" />
+
+    <!-- SERVER_ARGS holds the service's command-line flags. It can be set on the msiexec
+         command line and is remembered, so upgrades keep it. See docs/install.md. -->
+    <Property Id="SERVER_ARGS" Secure="yes" />
+    <Property Id="SAVED_SERVER_ARGS" Secure="yes">
+      <RegistrySearch Id="SavedServerArgs" Root="HKLM" Key="Software\OPNRMM\Server" Name="Args" Type="raw" />
+    </Property>
+    <SetProperty Id="SERVER_ARGS" Action="UseSavedServerArgs" Value="[SAVED_SERVER_ARGS]" After="AppSearch" Sequence="first"
+                 Condition="NOT SERVER_ARGS AND SAVED_SERVER_ARGS" />
+    <SetProperty Id="SERVER_ARGS" Action="UseDefaultServerArgs" Value="--listen 127.0.0.1:8080" After="UseSavedServerArgs" Sequence="first"
+                 Condition="NOT SERVER_ARGS" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Name="OPNRMM">
+        <Directory Id="INSTALLFOLDER" Name="Server">
+          <Directory Id="AgentsFolder" Name="agents" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataFolder" Name="OPNRMM" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="OPNRMM Server">
+      <Component Directory="INSTALLFOLDER" Guid="6F0E2B62-61B7-4B5B-8E53-0A7A5D8E9C11">
+        <File Id="ServerExe" Source="dist\servers\opnrmm-server-windows-amd64.exe" Name="opnrmm-server.exe" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\OPNRMM\Server" Name="Args" Type="string" Value="[SERVER_ARGS]" />
+        <Environment Id="ServerPath" Name="PATH" Action="set" Part="last" System="yes" Value="[INSTALLFOLDER]" />
+        <ServiceInstall Name="opnrmm-server" DisplayName="OPNRMM Server" Description="OPNRMM remote monitoring and management server"
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Arguments="run [SERVER_ARGS]">
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="ServerService" Name="opnrmm-server" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <!-- Holds the database and the first admin password: SYSTEM and Administrators only. -->
+      <Component Directory="DataFolder" Guid="D35B7B0C-4A0F-4E0C-8B0D-7B9E4F0A2C21" KeyPath="yes">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+      </Component>
+      <Files Directory="AgentsFolder" Include="dist\agents\**" />
+    </Feature>
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open http://127.0.0.1:8080 and sign in as admin. The first password is in C:\ProgramData\OPNRMM\server\initial-admin-password.txt (open it from Notepad run as administrator)." />
+    <?include ui.wxi ?>
+  </Package>
+</Wix>
