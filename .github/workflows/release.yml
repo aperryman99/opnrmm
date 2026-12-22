@@ -1,24 +1,32 @@
 name: Release
-# Tags build, test and publish the installers. Pull requests that touch
-# packaging build and test them without publishing.
+# To release, change packaging/VERSION and merge it to main: this builds and tests
+# the installers, then tags the commit and publishes them. Pull requests that
+# touch packaging build and test without publishing.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['packaging/VERSION']
   pull_request:
     paths: ['packaging/**', '.github/workflows/release.yml', 'server/cmd/**', 'agent/cmd/**', 'Makefile']
 
 permissions:
   contents: read
 
-env:
-  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.1-ci.{0}', github.run_number) }}
-
 jobs:
   binaries:
     name: Binaries
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read the version
+        id: version
+        run: |
+          v=$(cat packaging/VERSION)
+          [[ $v =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad packaging/VERSION: $v" >&2; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then v=${v%%-*}-ci.$GITHUB_RUN_NUMBER; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -26,7 +34,9 @@ jobs:
         with:
           node-version: 22
       - name: Build everything
-        run: make release VERSION=$VERSION
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make release VERSION="$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
@@ -37,6 +47,8 @@ jobs:
   linux:
     name: Linux DEB and RPM
     needs: binaries
+    env:
+      VERSION: ${{ needs.binaries.outputs.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +98,8 @@ jobs:
   macos:
     name: macOS PKG
     needs: binaries
+    env:
+      VERSION: ${{ needs.binaries.outputs.version }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +119,8 @@ jobs:
   windows:
     name: Windows MSI
     needs: binaries
+    env:
+      VERSION: ${{ needs.binaries.outputs.version }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,8 +143,10 @@ jobs:
 
   publish:
     name: Publish release
-    if: github.ref_type == 'tag'
-    needs: [linux, macos, windows]
+    if: github.event_name == 'push'
+    needs: [binaries, linux, macos, windows]
+    env:
+      VERSION: ${{ needs.binaries.outputs.version }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -147,4 +165,4 @@ jobs:
           sed -e "s/VERSION/${VERSION#v}/g" -e "s/TAG/$VERSION/g" packaging/release-notes.md > notes.md
           # 0.x versions are prototypes, so they are marked as pre-releases.
           [[ $VERSION == v0.* || $VERSION == *-* ]] && pre=--prerelease || pre=
-          gh release create "$VERSION" out/* --verify-tag --title "OPNRMM $VERSION" --notes-file notes.md --generate-notes $pre
+          gh release create "$VERSION" out/* --target "$GITHUB_SHA" --title "OPNRMM $VERSION" --notes-file notes.md --generate-notes $pre
